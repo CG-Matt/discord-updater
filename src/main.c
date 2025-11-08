@@ -1,0 +1,397 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdbool.h>
+#include <stdarg.h>
+#include <errno.h>
+#include <string.h>
+#include <ctype.h>
+#include <curl/curl.h>
+#include "config.h"
+#include "sap.h"
+
+//  --- STRUCTS & ENUMS ---
+
+typedef struct {
+    int major;
+    int minor;
+    int patch;
+} Version;
+
+typedef enum {
+    MODE_NORMAL = 0,
+    MODE_CHECK  = 'c',
+} MODE_t;
+
+// --- GLOBAL VARIABLES ---
+
+static char* g_header_data = NULL;
+static FILE* g_log_file = NULL;
+
+//  --- ARGUMENT PARSING ---
+
+int parse(void* dest, const char* arg, sap_arg_t arg_type)
+{
+    if(arg_type == ARG_TYPE_LONG)
+    {
+        SAPSetError(SAP_ERR_UNRECOGNISED_OPTION);
+        return 0;
+    }
+
+    if(arg_type == ARG_TYPE_POSITIONAL)
+    {
+        SAPSetError(SAP_ERR_UNEXPECTED_ARGUMENT);
+        return 0;
+    }
+
+    switch(*arg)
+    {
+        case MODE_CHECK:
+            *(char*)dest = *arg;
+            break;
+
+        default:
+            SAPSetError(SAP_ERR_UNRECOGNISED_OPTION);
+            return 0;
+    }
+
+    return 1;
+}
+
+//  --- LOGGING ---
+
+/**
+ * Prints a formatted info message to the log file
+ */
+static void ILog(const char* fmt, ...)
+{
+    if(!g_log_file) return;
+
+    va_list args;
+    va_start(args, fmt);
+    fputs("[INFO] ", g_log_file);
+    vfprintf(g_log_file, fmt, args);
+    fputc('\n', g_log_file);
+    va_end(args);
+}
+
+/**
+ * Prints a formatted error message to the log file
+ */
+static void ELog(const char* fmt, ...)
+{
+    if(!g_log_file) return;
+
+    va_list args;
+    va_start(args, fmt);
+    fputs("[ERROR] ", g_log_file);
+    vfprintf(g_log_file, fmt, args);
+    fputc('\n', g_log_file);
+    va_end(args);
+}
+
+/**
+ * Closes the log file if it is open
+ */
+static void LogClose(void)
+{
+    if(g_log_file == NULL) return;
+    fclose(g_log_file);
+    g_log_file = NULL;
+}
+
+//  --- CURL WRAPPERS AND CALLBACKS ---
+
+/**
+ * Wrapper for `curl_easy_init()` that also performs error logging.
+ * @return Pointer to initialised `CURL` struct if successful, `NULL` otherwise.
+ */
+static CURL* CurlInit(void)
+{
+    CURL* curl = curl_easy_init();
+    if(!curl) ELog("Failed to start curl instance.");
+    return curl;
+}
+
+/**
+ * Callback function for CURL to write downloaded data into a file.
+ */
+static size_t write_file_callback(void* ptr, size_t size, size_t nmemb, void* stream)
+{
+    return fwrite(ptr, size, nmemb, (FILE*)stream);
+}
+
+/**
+ * Callback for processing webpage header data.
+ */
+static size_t header_callback(char* buffer, size_t size, size_t nitems, void* userdata)
+{
+    (void)userdata;                     // Stops warning about unused parameter
+    size_t total_size = size * nitems;  // Needed for return value
+
+    // Return early if the buffer size is too small for our needs
+    if(total_size < 9) return total_size;
+
+    // Make the first letter in the buffer lowercase
+    buffer[0] = tolower(buffer[0]);
+
+    // Check if it begins with the string 'location'
+    if(strncmp(buffer, "location:", 9)) return total_size;
+
+    // Free any data that might be allocated
+    if(g_header_data) free(g_header_data);
+
+    // Copy data from the header buffer
+    g_header_data = malloc(total_size + 1);
+    strncpy(g_header_data, buffer, total_size);
+    g_header_data[total_size] = '\0';
+    
+    return total_size;
+}
+
+//  --- UTILITY FUNCTIONS ---
+
+/**
+ * Parses a version string such at '1.2.3' into a `Version` object.
+ * @param dest Destination for version numbers.
+ * @param vs String containing the version number.
+ * @return `true` if successful, `false` otherwise.
+ */
+static bool ParseVersionString(Version* dest, char* vs)
+{
+    char* end = strchr(vs, '.');
+
+    if(!end)
+    {
+        ELog("Unable to parse discord version.");
+        return false;
+    }
+
+    *end = '\0';
+
+    dest->major = atoi(vs);
+    vs = end + 1;
+    end = strchr(vs, '.');
+
+    if(!end)
+    {
+        ELog("Unable to parse discord version.");
+        return false;
+    }
+
+    dest->minor = atoi(vs);
+    vs = end + 1;
+
+    dest->patch = atoi(vs);
+
+    return true;
+}
+
+static bool IsUpdateAvailable(Version current, Version available)
+{
+    if(available.major > current.major) return true;
+    if(available.minor > current.minor) return true;
+    if(available.patch > current.patch) return true;
+
+    return false;
+}
+
+//  --- MAIN PROGRAM ---
+
+/**
+ * Loads the version of discord that is currently installed.
+ * @param v Destination for version numbers.
+ * @return `true` when successful, `false` otherwise.
+ */
+static bool LoadInstalledVersion(Version* v)
+{
+    char version_string[32];
+
+    system("dpkg-query -W -f='${version}' discord 2>/dev/null > " VERSION_FILE_PATH);
+
+    FILE* f = fopen(VERSION_FILE_PATH, "r");
+    if(!f)
+    {
+        ELog("Failed to open discord version file: %s", strerror(errno));
+        return false;
+    }
+
+    bool success = fgets(version_string, sizeof(version_string), f) != NULL;
+
+    fclose(f);
+    remove(VERSION_FILE_PATH);
+
+    if(!success)
+    {
+        ELog("Unable to get installed version of discord.");
+        return false;
+    }
+
+    if(!ParseVersionString(v, version_string)) return false;
+
+    return true;
+}
+
+/**
+ * Gets the latest version of discord that is available for download.
+ * @param v Destination for version numbers.
+ * @return `true` when successful, `false` otherwise.
+ */
+static bool GetAvailableVersion(Version* v)
+{
+    CURL* curl = CurlInit();
+    if(!curl) return false;
+
+    curl_easy_setopt(curl, CURLOPT_URL, DISCORD_UPDATE_URL);
+    curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_callback);
+
+    CURLcode res = curl_easy_perform(curl);
+
+    curl_easy_cleanup(curl);
+
+    if(res != CURLE_OK)
+    {
+        ELog("Failed performing curl request: %s", curl_easy_strerror(res));
+        return false;
+    }
+
+    // Parse the header data that was saved
+
+    if(!g_header_data)
+    {
+        ELog("Unable to obtain version data from webpage header.");
+        return 1;
+    }
+
+    // Skip "Location: " text
+    char* url = g_header_data + 9;
+    while(*url == ' ' || *url == '\t') url++;
+
+    // Trim the end to not include '.deb'
+    *strchr(url, '\n') = '\0';
+    *strrchr(url, '.') = '\0';
+
+    // Extract the version
+    char* version = strrchr(url, '/') + 1;
+    version = strchr(version, '-') + 1;
+
+    if(!ParseVersionString(v, version)) return false;
+
+    // Free the working buffer
+    free(g_header_data);
+    g_header_data = NULL;
+
+    return true;
+}
+
+/**
+ * Downloads the latest discord.deb file to a file at `path`.
+ * @param path File path and name where discord.deb should be downloaded.
+ * @return `true` is all operations are successful, `false` otherwise.
+ */
+static bool DownloadUpdate(const char* path)
+{
+    FILE* download = fopen(path, "wb");
+    if(!download)
+    {
+        ELog("Failed to open download file for writing: %s", strerror(errno));
+        return false;
+    }
+
+    CURL* curl = CurlInit();
+
+    if(!curl)
+    {
+        fclose(download);
+        remove(path);
+        return false;
+    }
+
+    curl_easy_setopt(curl, CURLOPT_URL, DISCORD_UPDATE_URL);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_file_callback);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, download);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+
+    CURLcode res = curl_easy_perform(curl);
+
+    fclose(download);
+    curl_easy_cleanup(curl);
+
+    if(res != CURLE_OK)
+    {
+        ELog("Update download failed: %s", curl_easy_strerror(res));
+        remove(path);
+        return false;
+    }
+
+    return true;
+}
+
+int main(int argc, char** argv)
+{
+    char mode = 0;
+
+    // Set CLI arg parser callback
+    SAPSetCallback(parse);
+
+    // Set up CURL
+    curl_global_init(CURL_GLOBAL_ALL);
+
+    // Define local variables
+    Version current, available;
+
+    // Set up log file for error / warning logging
+    g_log_file = fopen(LOG_FILE_PATH, "w");
+    atexit(LogClose);                                   // Ensures log file is closed regardless of time and place of exit
+
+    // Parse provided command line arugments
+    if(!SAPParseArguments(&mode, argc - 1, argv + 1))
+    {
+        ELog("Error parsing arguments: %s", SAPGetErrorString());
+        return 1;
+    }
+
+    // Get the installed version of discord
+    if(!LoadInstalledVersion(&current)) return 1;
+
+    // Get the available version of discord from the internet
+    if(!GetAvailableVersion(&available)) return 1;
+    
+    if(mode == MODE_CHECK)
+    {
+        printf("Current installed version of discord is: %i.%i.%i\n", current.major , current.minor, current.patch);
+        printf("Available version of discord is: %i.%i.%i\n", available.major, available.minor, available.patch);
+        return 0;
+    }
+
+    ILog("Current installed version of discord is: %i.%i.%i", current.major , current.minor, current.patch);
+    ILog("Available version of discord is: %i.%i.%i", available.major, available.minor, available.patch);
+    
+    // Check if the available version is newer than the current version
+    bool update_available = IsUpdateAvailable(current, available);
+
+    if(update_available)
+    {
+        ILog("Downloading newer version...");
+        if(!DownloadUpdate(DISCORD_UPDATE_FILE_PATH)) return 1;
+
+        ILog("Attempting to install update...");
+
+        int ret = system("pkexec dpkg -i " DISCORD_UPDATE_FILE_PATH);
+
+        remove(DISCORD_UPDATE_FILE_PATH);
+
+        if(ret)
+        {
+            ELog("pkexec failed or was cancelled when updating discord.");
+            return 1;
+        }
+
+    }
+
+    // Start Discord
+    ILog("Starting discord...");
+    system("nohup discord >/dev/null 2>&1 &");
+    return 0;
+}
