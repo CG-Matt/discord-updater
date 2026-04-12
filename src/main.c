@@ -1,7 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
-#include <stdarg.h>
 #include <errno.h>
 #include <string.h>
 #include <ctype.h>
@@ -60,34 +59,35 @@ int parse(void* dest, const char* arg, sap_arg_t arg_type)
 //  --- LOGGING ---
 
 /**
- * Prints a formatted info message to the log file
+ * Writes a formatted log line to the log file with the provided level prefix.
+ *
+ * This macro relies on adjacent string literal concatenation in the
+ * `fprintf` format argument, so the first variadic argument must be a string
+ * literal. Calls such as `LOG("INFO", "%s", value)` are valid, but using a
+ * format string variable is not.
+ *
+ * @param level String literal log level prefix, such as `"INFO"` or `"ERROR"`.
+ * @param ... `fprintf`-style format string and optional arguments.
  */
-static void ILog(const char* fmt, ...)
-{
-    if(!g_log_file) return;
-
-    va_list args;
-    va_start(args, fmt);
-    fputs("[INFO] ", g_log_file);
-    vfprintf(g_log_file, fmt, args);
-    fputc('\n', g_log_file);
-    va_end(args);
-}
+#define LOG(level, ...) do \
+{ \
+    if(g_log_file) \
+    { \
+        fprintf(g_log_file, "[" level "] " __VA_ARGS__); \
+        fputc('\n', g_log_file); \
+    } \
+} while(0)
 
 /**
- * Prints a formatted error message to the log file
+ * Writes an info log line.
+ * @param ... `fprintf`-style format string and optional arguments.
  */
-static void ELog(const char* fmt, ...)
-{
-    if(!g_log_file) return;
-
-    va_list args;
-    va_start(args, fmt);
-    fputs("[ERROR] ", g_log_file);
-    vfprintf(g_log_file, fmt, args);
-    fputc('\n', g_log_file);
-    va_end(args);
-}
+#define Info(...) LOG("INFO", __VA_ARGS__)
+/**
+ * Writes an error log line.
+ * @param ... `fprintf`-style format string and optional arguments.
+ */
+#define Error(...) LOG("ERROR", __VA_ARGS__)
 
 /**
  * Closes the log file if it is open
@@ -108,7 +108,7 @@ static void LogClose(void)
 static CURL* CurlInit(void)
 {
     CURL* curl = curl_easy_init();
-    if(!curl) ELog("Failed to start curl instance.");
+    if(!curl) Error("Failed to start curl instance.");
     return curl;
 }
 
@@ -153,14 +153,14 @@ static bool CurlExecute(CURL* curl)
 
         if(!CurlCanRetryOn(res))
         {
-            ELog("Failed performing curl request: %s", curl_easy_strerror(res));
+            Error("Failed performing curl request: %s", curl_easy_strerror(res));
             return false;
         }
 
         size_t delay_idx = attempts < retry_delays_size ? attempts : retry_delays_size - 1;
         unsigned int delay = retry_delays[delay_idx];
 
-        ELog("Curl request failed: %s. Retrying in %u seconds...",
+        Error("Curl request failed: %s. Retrying in %u seconds...",
             curl_easy_strerror(res), delay
         );
 
@@ -224,7 +224,7 @@ static bool ParseVersionString(Version* dest, char* vs)
 
     if(!end)
     {
-        ELog("Unable to parse discord version.");
+        Error("Unable to parse discord version.");
         return false;
     }
 
@@ -236,7 +236,7 @@ static bool ParseVersionString(Version* dest, char* vs)
 
     if(!end)
     {
-        ELog("Unable to parse discord version.");
+        Error("Unable to parse discord version.");
         return false;
     }
 
@@ -273,7 +273,7 @@ static bool LoadInstalledVersion(Version* v)
     FILE* f = fopen(VERSION_FILE_PATH, "r");
     if(!f)
     {
-        ELog("Failed to open discord version file: %s", strerror(errno));
+        Error("Failed to open discord version file: %s", strerror(errno));
         return false;
     }
 
@@ -284,7 +284,7 @@ static bool LoadInstalledVersion(Version* v)
 
     if(!success)
     {
-        ELog("Unable to get installed version of discord.");
+        Error("Unable to get installed version of discord.");
         return false;
     }
 
@@ -326,7 +326,7 @@ static bool GetAvailableVersion(Version* v)
 
     if(!header_data)
     {
-        ELog("Unable to obtain version data from webpage header.");
+        Error("Unable to obtain version data from webpage header.");
         return false;
     }
 
@@ -360,7 +360,7 @@ static bool DownloadUpdate(const char* path)
     FILE* download = fopen(path, "wb");
     if(!download)
     {
-        ELog("Failed to open download file for writing: %s", strerror(errno));
+        Error("Failed to open download file for writing: %s", strerror(errno));
         return false;
     }
 
@@ -385,7 +385,7 @@ static bool DownloadUpdate(const char* path)
 
     if(res != CURLE_OK)
     {
-        ELog("Update download failed: %s", curl_easy_strerror(res));
+        Error("Update download failed: %s", curl_easy_strerror(res));
         remove(path);
         return false;
     }
@@ -413,7 +413,7 @@ int main(int argc, char** argv)
     // Parse provided command line arugments
     if(!SAPParseArguments(&mode, argc - 1, argv + 1))
     {
-        ELog("Error parsing arguments: %s", SAPGetErrorString());
+        Error("Error parsing arguments: %s", SAPGetErrorString());
         return 1;
     }
 
@@ -430,18 +430,18 @@ int main(int argc, char** argv)
         return 0;
     }
 
-    ILog("Current installed version of discord is: %i.%i.%i", current.major , current.minor, current.patch);
-    ILog("Available version of discord is: %i.%i.%i", available.major, available.minor, available.patch);
+    Info("Current installed version of discord is: %i.%i.%i", current.major , current.minor, current.patch);
+    Info("Available version of discord is: %i.%i.%i", available.major, available.minor, available.patch);
     
     // Check if the available version is newer than the current version
     bool update_available = IsUpdateAvailable(current, available);
 
     if(update_available)
     {
-        ILog("Downloading newer version...");
+        Info("Downloading newer version...");
         if(!DownloadUpdate(DISCORD_UPDATE_FILE_PATH)) return 1;
 
-        ILog("Attempting to install update...");
+        Info("Attempting to install update...");
 
         int ret = system("pkexec dpkg -i " DISCORD_UPDATE_FILE_PATH);
 
@@ -449,14 +449,14 @@ int main(int argc, char** argv)
 
         if(ret)
         {
-            ELog("pkexec failed or was cancelled when updating discord.");
+            Error("pkexec failed or was cancelled when updating discord.");
             return 1;
         }
 
     }
 
     // Start Discord
-    ILog("Starting discord...");
+    Info("Starting discord...");
     system("nohup discord >/dev/null 2>&1 &");
     return 0;
 }
