@@ -261,7 +261,7 @@ static bool GetAvailableVersion(Version* v)
     if(!g_header_data)
     {
         ELog("Unable to obtain version data from webpage header.");
-        return 1;
+        return false;
     }
 
     // Skip "Location: " text
