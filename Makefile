@@ -1,7 +1,7 @@
 .PHONY: all clean
 
 CC			= gcc
-CCFLAGS		= -Wall -Wextra -Iinclude -Llib
+CCFLAGS		= -Wall -Wextra -s -O2 -Iinclude -Llib
 LIBS		= -lcurl -lsap
 PROG_NAME	= discord-updater
 
@@ -14,7 +14,7 @@ INC			= $(wildcard $(SRC_DIR)/*.h) $(wildcard $(INC_DIR)/*.h)
 
 all: $(BUILD_DIR)/$(PROG_NAME)
 
-$(BUILD_DIR)/$(PROG_NAME): $(INC) | $(BUILD_DIR)
+$(BUILD_DIR)/$(PROG_NAME): $(SRC) $(INC) | $(BUILD_DIR)
 	$(CC) $(CCFLAGS) -o $@ $(SRC) $(LIBS)
 
 $(BUILD_DIR):
