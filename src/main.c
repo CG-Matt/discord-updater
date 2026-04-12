@@ -22,6 +22,11 @@ typedef enum {
     MODE_CHECK  = 'c',
 } MODE_t;
 
+typedef struct {
+    const char* data;
+    size_t length;
+} str_view;
+
 // --- GLOBAL VARIABLES ---
 
 static FILE* g_log_file = NULL;
@@ -97,6 +102,122 @@ static void LogClose(void)
     if(g_log_file == NULL) return;
     fclose(g_log_file);
     g_log_file = NULL;
+}
+
+//  --- UTILITY FUNCTIONS ---
+
+/**
+ * Compares two strings case-insensitively for the first `n` characters.
+ * @param s1 First string to compare.
+ * @param s2 Second string to compare.
+ * @param n Number of characters to compare.
+ * @return `true` if both strings are non-NULL and their first `n` characters
+ * are equal ignoring case, `false` otherwise.
+ */
+static bool cistrncmp(const char* s1, const char* s2, size_t n)
+{
+    if(s1 == NULL || s2 == NULL) return false;
+
+    for(size_t i = 0; i < n; i++)
+    {
+        if(s1[i] == '\0' || s2[i] == '\0') return false;
+
+        if(tolower((unsigned char)(s1[i])) != tolower((unsigned char)(s2[i]))) return false;
+    }
+
+    return true;
+}
+
+static str_view ParseLocationString(const char* str)
+{
+    str_view version = { .data = NULL, .length = 0 };
+
+    if(str == NULL) return version;
+
+    // Skip characters until the last '-' character.
+    const char* dash = strrchr(str, '-');
+    if(dash == NULL)
+    {
+        Error("Failed location string parsing. Expected '-' character was not found.");
+        return version;
+    }
+
+    // Skip characters until the last '.' character.
+    const char* dot = strrchr(str, '.');
+    if(dot == NULL)
+    {
+        Error("Failed location string parsing. Expected '.' character was not found.");
+        return version;
+    }
+
+    // Ensure that the dot is not the first character in the string.
+    // This just makes sure that we can do 'dot - 1' safely.
+    if(dot == str)
+    {
+        Error("Position of '.' is invalid.");
+        return version;
+    }
+
+    // Ensure that the dot is after the dash.
+    // Since '.' != '-' then also cannot be equal.
+    if(dash > dot)
+    {
+        Error("Position of '-' is greater than position of '.'.");
+        return version;
+    }
+
+    // NOTE:
+    //   Since 'str' is null terminated, it is safe to do 'dash + 1' and 'dot + 1',
+    //   as there must be at least 1 more null-terminating character.
+
+    version.data = dash + 1;
+    version.length = (size_t)(dot - version.data);
+    return version;
+}
+
+/**
+ * Parses a version string such at '1.2.3' into a `Version` object.
+ * @param dest Destination for version numbers.
+ * @param vs String containing the version number.
+ * @return `true` if successful, `false` otherwise.
+ */
+static bool ParseVersionString(Version* dest, const char* vs)
+{
+    char* end = strchr(vs, '.');
+
+    if(!end)
+    {
+        Error("Unable to parse discord version.");
+        return false;
+    }
+
+    *end = '\0';
+
+    dest->major = atoi(vs);
+    vs = end + 1;
+    end = strchr(vs, '.');
+
+    if(!end)
+    {
+        Error("Unable to parse discord version.");
+        return false;
+    }
+
+    dest->minor = atoi(vs);
+    vs = end + 1;
+
+    dest->patch = atoi(vs);
+
+    return true;
+}
+
+static bool IsUpdateAvailable(Version current, Version available)
+{
+    if(available.major > current.major) return true;
+    if(available.minor > current.minor) return true;
+    if(available.patch > current.patch) return true;
+
+    return false;
 }
 
 //  --- CURL WRAPPERS AND CALLBACKS ---
@@ -182,79 +303,41 @@ static size_t write_file_callback(void* ptr, size_t size, size_t nmemb, void* st
  */
 static size_t header_callback(char* buffer, size_t size, size_t nitems, void* userdata)
 {
-    size_t total_size = size * nitems;  // Needed for return value
+    // Prefix string to look for
+    static const char prefix[] = "location:";
 
+    // Calculate size for return value
+    size_t total_size = size * nitems;
+    
     // Ensure userdata is not NULL
     if(!userdata) return total_size;
 
-    // Cast the userdata pointer to the expected data type
+    // Cast the userdata pointer to the provided data type
     char** header_data_ptr = (char**)(userdata);
 
     // Return early if the buffer size is too small for our needs
-    if(total_size < 9) return total_size;
+    if(total_size < sizeof(prefix) - 1) return total_size;
 
-    // Make the first letter in the buffer lowercase
-    buffer[0] = tolower(buffer[0]);
-
-    // Check if it begins with the string 'location'
-    if(strncmp(buffer, "location:", 9)) return total_size;
+    // Check that the line in the header is the one we are looking for
+    if(!cistrncmp(buffer, prefix, sizeof(prefix) - 1)) return total_size;
 
     // Free any data that might be allocated
     if(*header_data_ptr) free(*header_data_ptr);
 
     // Copy data from the header buffer
     *header_data_ptr = malloc(total_size + 1);
+
+    // Check that memory allocation was successful
+    if(*header_data_ptr == NULL)
+    {
+        Error("malloc returned NULL.");
+        return total_size;
+    }
+
     strncpy(*header_data_ptr, buffer, total_size);
     (*header_data_ptr)[total_size] = '\0';
     
     return total_size;
-}
-
-//  --- UTILITY FUNCTIONS ---
-
-/**
- * Parses a version string such at '1.2.3' into a `Version` object.
- * @param dest Destination for version numbers.
- * @param vs String containing the version number.
- * @return `true` if successful, `false` otherwise.
- */
-static bool ParseVersionString(Version* dest, char* vs)
-{
-    char* end = strchr(vs, '.');
-
-    if(!end)
-    {
-        Error("Unable to parse discord version.");
-        return false;
-    }
-
-    *end = '\0';
-
-    dest->major = atoi(vs);
-    vs = end + 1;
-    end = strchr(vs, '.');
-
-    if(!end)
-    {
-        Error("Unable to parse discord version.");
-        return false;
-    }
-
-    dest->minor = atoi(vs);
-    vs = end + 1;
-
-    dest->patch = atoi(vs);
-
-    return true;
-}
-
-static bool IsUpdateAvailable(Version current, Version available)
-{
-    if(available.major > current.major) return true;
-    if(available.minor > current.minor) return true;
-    if(available.patch > current.patch) return true;
-
-    return false;
 }
 
 //  --- MAIN PROGRAM ---
@@ -330,24 +413,31 @@ static bool GetAvailableVersion(Version* v)
         return false;
     }
 
-    // Skip "Location: " text
-    char* url = header_data + 9;
-    while(*url == ' ' || *url == '\t') url++;
+    str_view version = ParseLocationString(header_data);
 
-    // Trim the end to not include '.deb'
-    *strchr(url, '\n') = '\0';
-    *strrchr(url, '.') = '\0';
+    if(version.data == NULL)
+    {
+        free(header_data);
+        return false;
+    }
 
-    // Extract the version
-    char* version = strrchr(url, '/') + 1;
-    version = strchr(version, '-') + 1;
+    if(version.length == 0)
+    {
+        Error("Available version search returned empty string view.");
+        free(header_data);
+        return false;
+    }
 
-    if(!ParseVersionString(v, version)) return false;
+    // Since the origin of the data is from a buffer that we control,
+    //   casting away the const here is fine.
+    ((char*)(version.data))[version.length] = '\0';
+
+    success = ParseVersionString(v, version.data);
 
     // Free the working buffer
     free(header_data);
 
-    return true;
+    return success;
 }
 
 /**
