@@ -1,19 +1,26 @@
 # Discord Updater
 
-Discord updater is a simple C program meant for updaing discord when the current installed version is lower than the latest available one.
+Discord Updater is a small C program for Linux systems that checks the installed Discord version, compares it to the latest available `.deb` release, downloads an update when needed, installs it, and then starts Discord.
 
-DISCLAIMER: This program is is intended for use on unix systems supporting the `.deb` software package format
+## Disclaimer
 
-## Dependencies
+Users are responsible for verifying that any URLs configured in `src/config.h` are valid, trustworthy, and point to the expected Discord package or API endpoints before running the program. The creator is not responsible for any issues, damage, or other consequences caused by the program downloading or attempting to install content other than what the program was intended to retrieve.
 
-The following dependencies are required for this library:
-```
-make
-libcurl
-libsap
-```
+## Requirements
 
-## Build Instructions
+This program is intended for Unix-like systems that use the `.deb` package format.
+
+The following tools and libraries are required:
+
+- `make`
+- `gcc`
+- `libcurl`
+- `dpkg-query`
+- `dpkg`
+- `pkexec`
+- `discord` available in `PATH`
+
+## Installation
 
 ```console
 $ git clone https://www.github.com/CG-Matt/discord-updater.git
@@ -21,14 +28,37 @@ $ cd discord-updater
 $ make
 ```
 
-The compiled program file can then be found inside of the build folder.
+The compiled binary will be written to `build/discord-updater`.
 
 ## Usage
 
-Note: While not required, it's recommended that you do not autostart discord on system start when using this program.
+Run the updater normally:
 
-To use the program simply add the compiled binary to your startup programs.
+```console
+./build/discord-updater
+```
 
-## Additional Configuration
+Check installed and available versions without downloading or installing anything:
 
-Addictional configuration for the program such as temporary file paths and download URL is available in the `src/config.h` file.
+```console
+./build/discord-updater -c
+```
+
+## How It Works
+
+When run normally, the program:
+
+1. Reads the currently installed Discord version using `dpkg-query`.
+2. Checks the latest available Discord `.deb` version from the configured download endpoint.
+3. Downloads the package if a newer version is available.
+4. Attempts to install the package using `pkexec dpkg -i`.
+5. Starts Discord.
+
+Temporary file paths, log file paths, and remote endpoints are configured in `src/config.h`.
+
+## Notes
+
+- If Discord is already up to date, no package is downloaded.
+- The updater writes its log to the path defined by `LOG_FILE_PATH` in `src/config.h`.
+- If you change values in `src/config.h`, rebuild the program with `make`.
+- It is recommended not to auto-start Discord separately if this updater is being used as the startup entry.
