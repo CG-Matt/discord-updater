@@ -6,6 +6,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <curl/curl.h>
+#include <unistd.h>
 #include "config.h"
 #include "sap.h"
 
@@ -110,6 +111,63 @@ static CURL* CurlInit(void)
     CURL* curl = curl_easy_init();
     if(!curl) ELog("Failed to start curl instance.");
     return curl;
+}
+
+/**
+ * Checks whether a CURL failure is considered transient and should be retried.
+ * @param err CURL error code returned by `curl_easy_perform()`.
+ * @return `true` if the request should be retried, `false` otherwise.
+ */
+static bool CurlCanRetryOn(CURLcode err)
+{
+    switch(err)
+    {
+        case CURLE_COULDNT_RESOLVE_HOST:
+        case CURLE_COULDNT_CONNECT:
+        case CURLE_OPERATION_TIMEDOUT:
+        case CURLE_SEND_ERROR:
+        case CURLE_RECV_ERROR:
+            return true;
+
+        default:
+            return false;
+    }
+}
+
+/**
+ * Executes a configured CURL request until it succeeds or fails permanently.
+ * Retryable errors are logged and retried with an increasing delay.
+ * @param curl Initialised CURL handle to execute.
+ * @return `true` if the request completes successfully, `false` on a non-retryable error.
+ */
+static bool CurlExecute(CURL* curl)
+{
+    static const unsigned int retry_delays[] = { 5, 10, 30, 60, 300 };
+    static const int retry_delays_size = sizeof(retry_delays) / sizeof(retry_delays[0]);
+    size_t attempts = 0;
+
+    while(1)
+    {
+        CURLcode res = curl_easy_perform(curl);
+
+        if(res == CURLE_OK) return true;
+
+        if(!CurlCanRetryOn(res))
+        {
+            ELog("Failed performing curl request: %s", curl_easy_strerror(res));
+            return false;
+        }
+
+        size_t delay_idx = attempts < retry_delays_size ? attempts : retry_delays_size - 1;
+        unsigned int delay = retry_delays[delay_idx];
+
+        ELog("Curl request failed: %s. Retrying in %u seconds...",
+            curl_easy_strerror(res), delay
+        );
+
+        sleep(delay);
+        attempts++;        
+    }
 }
 
 /**
@@ -246,15 +304,11 @@ static bool GetAvailableVersion(Version* v)
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_callback);
 
-    CURLcode res = curl_easy_perform(curl);
+    bool success = CurlExecute(curl);
 
     curl_easy_cleanup(curl);
 
-    if(res != CURLE_OK)
-    {
-        ELog("Failed performing curl request: %s", curl_easy_strerror(res));
-        return false;
-    }
+    if(!success) return false;
 
     // Parse the header data that was saved
 
