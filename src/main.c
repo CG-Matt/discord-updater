@@ -25,7 +25,6 @@ typedef enum {
 
 // --- GLOBAL VARIABLES ---
 
-static char* g_header_data = NULL;
 static FILE* g_log_file = NULL;
 
 //  --- ARGUMENT PARSING ---
@@ -183,8 +182,13 @@ static size_t write_file_callback(void* ptr, size_t size, size_t nmemb, void* st
  */
 static size_t header_callback(char* buffer, size_t size, size_t nitems, void* userdata)
 {
-    (void)userdata;                     // Stops warning about unused parameter
     size_t total_size = size * nitems;  // Needed for return value
+
+    // Ensure userdata is not NULL
+    if(!userdata) return total_size;
+
+    // Cast the userdata pointer to the expected data type
+    char** header_data_ptr = (char**)(userdata);
 
     // Return early if the buffer size is too small for our needs
     if(total_size < 9) return total_size;
@@ -196,12 +200,12 @@ static size_t header_callback(char* buffer, size_t size, size_t nitems, void* us
     if(strncmp(buffer, "location:", 9)) return total_size;
 
     // Free any data that might be allocated
-    if(g_header_data) free(g_header_data);
+    if(*header_data_ptr) free(*header_data_ptr);
 
     // Copy data from the header buffer
-    g_header_data = malloc(total_size + 1);
-    strncpy(g_header_data, buffer, total_size);
-    g_header_data[total_size] = '\0';
+    *header_data_ptr = malloc(total_size + 1);
+    strncpy(*header_data_ptr, buffer, total_size);
+    (*header_data_ptr)[total_size] = '\0';
     
     return total_size;
 }
@@ -299,27 +303,35 @@ static bool GetAvailableVersion(Version* v)
     CURL* curl = CurlInit();
     if(!curl) return false;
 
+    // Header data buffer
+    char* header_data = NULL;
+
     curl_easy_setopt(curl, CURLOPT_URL, DISCORD_UPDATE_URL);
     curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_callback);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &header_data);
 
     bool success = CurlExecute(curl);
 
     curl_easy_cleanup(curl);
 
-    if(!success) return false;
+    if(!success)
+    {
+        if(header_data) free(header_data);
+        return false;
+    }
 
     // Parse the header data that was saved
 
-    if(!g_header_data)
+    if(!header_data)
     {
         ELog("Unable to obtain version data from webpage header.");
         return false;
     }
 
     // Skip "Location: " text
-    char* url = g_header_data + 9;
+    char* url = header_data + 9;
     while(*url == ' ' || *url == '\t') url++;
 
     // Trim the end to not include '.deb'
@@ -333,8 +345,7 @@ static bool GetAvailableVersion(Version* v)
     if(!ParseVersionString(v, version)) return false;
 
     // Free the working buffer
-    free(g_header_data);
-    g_header_data = NULL;
+    free(header_data);
 
     return true;
 }
